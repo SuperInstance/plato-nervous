@@ -65,7 +65,7 @@ pub enum ResolutionLayer {
 pub struct TileExample {
     pub input: String,
     pub output: String,
-    pub quality: f64,       // 0-1, was this tile useful?
+    pub quality: f64, // 0-1, was this tile useful?
     pub layer: ResolutionLayer,
     pub timestamp_ms: u64,
 }
@@ -74,13 +74,16 @@ pub struct TileExample {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeadbandFilter {
-    pub deadband: f64,      // spectral gap width
+    pub deadband: f64, // spectral gap width
     pub last_value: Option<f64>,
 }
 
 impl DeadbandFilter {
     pub fn new(deadband: f64) -> Self {
-        Self { deadband, last_value: None }
+        Self {
+            deadband,
+            last_value: None,
+        }
     }
 
     /// Returns Some(tile) if the reading is within deadband (predictable = algorithmic)
@@ -100,8 +103,10 @@ impl DeadbandFilter {
                         id: Uuid::new_v4(),
                         room_id: reading.room_id.clone(),
                         tile_type: TileType::Status,
-                        content: format!("{}: {:.1}{} (normal, drift {:.2})", 
-                            reading.sensor_id, reading.value, reading.unit, drift),
+                        content: format!(
+                            "{}: {:.1}{} (normal, drift {:.2})",
+                            reading.sensor_id, reading.value, reading.unit, drift
+                        ),
                         confidence: 1.0,
                         resolved_by: ResolutionLayer::Algorithmic,
                         timestamp_ms: reading.timestamp_ms,
@@ -120,8 +125,10 @@ impl DeadbandFilter {
                         id: Uuid::new_v4(),
                         room_id: reading.room_id.clone(),
                         tile_type: TileType::Status,
-                        content: format!("{}: {:.1}{} (initial reading, normal)", 
-                            reading.sensor_id, reading.value, reading.unit),
+                        content: format!(
+                            "{}: {:.1}{} (initial reading, normal)",
+                            reading.sensor_id, reading.value, reading.unit
+                        ),
                         confidence: 1.0,
                         resolved_by: ResolutionLayer::Algorithmic,
                         timestamp_ms: reading.timestamp_ms,
@@ -144,15 +151,27 @@ pub struct Rule {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum RuleCondition {
-    AboveThreshold { sensor_id: String, threshold: f64 },
-    BelowThreshold { sensor_id: String, threshold: f64 },
-    RateOfChange { sensor_id: String, max_delta_per_sec: f64 },
+    AboveThreshold {
+        sensor_id: String,
+        threshold: f64,
+    },
+    BelowThreshold {
+        sensor_id: String,
+        threshold: f64,
+    },
+    RateOfChange {
+        sensor_id: String,
+        max_delta_per_sec: f64,
+    },
 }
 
 impl Rule {
     pub fn evaluate(&self, reading: &SensorReading) -> Option<Tile> {
         match &self.condition {
-            RuleCondition::AboveThreshold { sensor_id, threshold } => {
+            RuleCondition::AboveThreshold {
+                sensor_id,
+                threshold,
+            } => {
                 if reading.sensor_id == *sensor_id && reading.value > *threshold {
                     Some(Tile {
                         id: Uuid::new_v4(),
@@ -164,9 +183,14 @@ impl Rule {
                         timestamp_ms: reading.timestamp_ms,
                         sensor_reading: Some(reading.clone()),
                     })
-                } else { None }
+                } else {
+                    None
+                }
             }
-            RuleCondition::BelowThreshold { sensor_id, threshold } => {
+            RuleCondition::BelowThreshold {
+                sensor_id,
+                threshold,
+            } => {
                 if reading.sensor_id == *sensor_id && reading.value < *threshold {
                     Some(Tile {
                         id: Uuid::new_v4(),
@@ -178,7 +202,9 @@ impl Rule {
                         timestamp_ms: reading.timestamp_ms,
                         sensor_reading: Some(reading.clone()),
                     })
-                } else { None }
+                } else {
+                    None
+                }
             }
             RuleCondition::RateOfChange { .. } => None, // Needs history tracking
         }
@@ -190,11 +216,11 @@ impl Rule {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelConfig {
     pub model_type: ModelType,
-    pub model_path: Option<String>,    // Path to GGUF file
-    pub endpoint: Option<String>,      // API endpoint
+    pub model_path: Option<String>, // Path to GGUF file
+    pub endpoint: Option<String>,   // API endpoint
     pub max_tokens: usize,
     pub temperature: f64,
-    pub confidence_threshold: f64,     // Below this, pass to next layer
+    pub confidence_threshold: f64, // Below this, pass to next layer
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -204,7 +230,11 @@ pub enum ModelType {
     /// Liquid LFM2.5-1.2B Instruct — room reasoning
     Liquid1_2BInstruct,
     /// Room-specific LoRA on 350M base
-    RoomLora { base_model: String, lora_path: String, rank: usize },
+    RoomLora {
+        base_model: String,
+        lora_path: String,
+        rank: usize,
+    },
     /// Fleet coordinator
     FleetCoordinator { model_path: String },
     /// Cloud API fallback
@@ -225,13 +255,19 @@ pub struct NanoModel {
 
 impl NanoModel {
     pub fn new(config: ModelConfig, prompt_template: String) -> Self {
-        Self { config, prompt_template, tiles_produced: 0, avg_confidence: 0.5 }
+        Self {
+            config,
+            prompt_template,
+            tiles_produced: 0,
+            avg_confidence: 0.5,
+        }
     }
 
     /// Process a reading through the nano model
     /// In production, this calls llama.cpp/ollama. Here we simulate.
     pub fn infer(&mut self, reading: &SensorReading) -> Option<(Tile, f64)> {
-        let _prompt = self.prompt_template
+        let _prompt = self
+            .prompt_template
             .replace("{sensor_id}", &reading.sensor_id)
             .replace("{value}", &format!("{:.1}", reading.value))
             .replace("{unit}", &reading.unit)
@@ -241,18 +277,29 @@ impl NanoModel {
         // Simulation: check if value is near the boundary of normal
         let range = reading.normal_max - reading.normal_min;
         let margin = range * 0.15; // 15% margin
-        let near_boundary = reading.value < reading.normal_min + margin 
+        let near_boundary = reading.value < reading.normal_min + margin
             || reading.value > reading.normal_max - margin;
 
         let (tile_type, confidence, content) = if !near_boundary {
             // Well within normal range — high confidence, no alert needed
-            (TileType::Status, 0.95, 
-             format!("{}: {:.1}{} — within normal range", reading.sensor_id, reading.value, reading.unit))
+            (
+                TileType::Status,
+                0.95,
+                format!(
+                    "{}: {:.1}{} — within normal range",
+                    reading.sensor_id, reading.value, reading.unit
+                ),
+            )
         } else if reading.value >= reading.normal_min && reading.value <= reading.normal_max {
             // Near boundary but still normal — moderate confidence
-            (TileType::Status, 0.75,
-             format!("{}: {:.1}{} — approaching boundary of normal range", 
-                reading.sensor_id, reading.value, reading.unit))
+            (
+                TileType::Status,
+                0.75,
+                format!(
+                    "{}: {:.1}{} — approaching boundary of normal range",
+                    reading.sensor_id, reading.value, reading.unit
+                ),
+            )
         } else {
             // Outside normal — low confidence, should escalate
             return None;
@@ -260,19 +307,23 @@ impl NanoModel {
 
         if confidence >= self.config.confidence_threshold {
             self.tiles_produced += 1;
-            self.avg_confidence = (self.avg_confidence * (self.tiles_produced - 1) as f64 
-                + confidence) / self.tiles_produced as f64;
-            
-            Some((Tile {
-                id: Uuid::new_v4(),
-                room_id: reading.room_id.clone(),
-                tile_type,
-                content,
+            self.avg_confidence = (self.avg_confidence * (self.tiles_produced - 1) as f64
+                + confidence)
+                / self.tiles_produced as f64;
+
+            Some((
+                Tile {
+                    id: Uuid::new_v4(),
+                    room_id: reading.room_id.clone(),
+                    tile_type,
+                    content,
+                    confidence,
+                    resolved_by: ResolutionLayer::NanoModel,
+                    timestamp_ms: reading.timestamp_ms,
+                    sensor_reading: Some(reading.clone()),
+                },
                 confidence,
-                resolved_by: ResolutionLayer::NanoModel,
-                timestamp_ms: reading.timestamp_ms,
-                sensor_reading: Some(reading.clone()),
-            }, confidence))
+            ))
         } else {
             None
         }
@@ -285,25 +336,25 @@ impl NanoModel {
 pub struct RoomNervousSystem {
     pub room_id: String,
     pub room_name: String,
-    
+
     // Layer 0
     pub deadband_filters: Vec<DeadbandFilter>,
     pub rules: Vec<Rule>,
-    
+
     // Layer 1
     pub nano_model: Option<NanoModel>,
-    
+
     // Layer 2 (placeholder — LoRA training not yet implemented)
     pub room_lora_trained: bool,
     pub room_lora_rank: usize,
-    
+
     // Layer 3 (placeholder)
     pub fleet_model_available: bool,
-    
+
     // Training data
     pub tile_buffer: Vec<TileExample>,
     pub max_tile_buffer: usize,
-    
+
     // Statistics
     pub stats: NervousSystemStats,
 }
@@ -318,8 +369,6 @@ pub struct NervousSystemStats {
     pub escalated_cloud: u64,
     pub tiles_produced: u64,
 }
-
-
 
 impl RoomNervousSystem {
     pub fn new(room_id: &str, room_name: &str) -> Self {
@@ -396,8 +445,10 @@ impl RoomNervousSystem {
             id: Uuid::new_v4(),
             room_id: reading.room_id.clone(),
             tile_type: TileType::Escalation,
-            content: format!("ESCALATED: {}={:.1}{} — all local layers insufficient",
-                reading.sensor_id, reading.value, reading.unit),
+            content: format!(
+                "ESCALATED: {}={:.1}{} — all local layers insufficient",
+                reading.sensor_id, reading.value, reading.unit
+            ),
             confidence: 0.0,
             resolved_by: ResolutionLayer::CloudEscalation,
             timestamp_ms: reading.timestamp_ms,
@@ -409,7 +460,9 @@ impl RoomNervousSystem {
 
     fn record_tile(&mut self, tile: &Tile, quality: f64) {
         let example = TileExample {
-            input: tile.sensor_reading.as_ref()
+            input: tile
+                .sensor_reading
+                .as_ref()
                 .map(|r| format!("{}={:.1}{}", r.sensor_id, r.value, r.unit))
                 .unwrap_or_default(),
             output: tile.content.clone(),
@@ -425,10 +478,12 @@ impl RoomNervousSystem {
 
     /// How autonomous is this room? (0.0 = fully cloud, 1.0 = fully local)
     pub fn autonomy_level(&self) -> f64 {
-        if self.stats.total_readings == 0 { return 0.0; }
-        let local = self.stats.resolved_algorithmic 
-            + self.stats.resolved_nano 
-            + self.stats.resolved_lora 
+        if self.stats.total_readings == 0 {
+            return 0.0;
+        }
+        let local = self.stats.resolved_algorithmic
+            + self.stats.resolved_nano
+            + self.stats.resolved_lora
             + self.stats.resolved_fleet;
         local as f64 / self.stats.total_readings as f64
     }
@@ -448,14 +503,14 @@ impl RoomNervousSystem {
 
     /// Is the room ready for LoRA training?
     pub fn ready_for_lora(&self) -> bool {
-        self.tile_buffer.len() >= 100 
+        self.tile_buffer.len() >= 100
             && self.tile_buffer.iter().filter(|t| t.quality > 0.7).count() >= 50
     }
 
     /// Estimate cloud call reduction after distillation
     pub fn estimate_reduction(&self) -> f64 {
-        let current_cloud_pct = self.stats.escalated_cloud as f64 
-            / self.stats.total_readings.max(1) as f64;
+        let current_cloud_pct =
+            self.stats.escalated_cloud as f64 / self.stats.total_readings.max(1) as f64;
         // LoRA typically absorbs 80% of what nano can't handle
         current_cloud_pct * 0.2 * 0.2
     }
@@ -586,17 +641,27 @@ pub struct RoomStateVector {
 }
 
 impl RoomStateVector {
-    pub fn health(&self) -> f32 { self.state[0] }
-    pub fn thermal_trend(&self) -> f32 { self.state[1] }
-    pub fn vibration(&self) -> f32 { self.state[2] }
-    pub fn stress(&self) -> f32 { self.state[3] }
-    pub fn drift_rate(&self) -> f32 { self.state[4] }
-    
+    pub fn health(&self) -> f32 {
+        self.state[0]
+    }
+    pub fn thermal_trend(&self) -> f32 {
+        self.state[1]
+    }
+    pub fn vibration(&self) -> f32 {
+        self.state[2]
+    }
+    pub fn stress(&self) -> f32 {
+        self.state[3]
+    }
+    pub fn drift_rate(&self) -> f32 {
+        self.state[4]
+    }
+
     /// Is the room in a known-good state? (health > 0.7, low stress)
     pub fn is_healthy(&self) -> bool {
         self.state[0] > 0.7 && self.state[3] < 0.3
     }
-    
+
     /// Is the room in an anomalous state? (low health OR high stress)
     pub fn is_anomalous(&self) -> bool {
         self.state[0] < 0.3 || self.state[3] > 0.7
@@ -618,9 +683,9 @@ pub struct JepaNanoConfig {
 impl Default for JepaNanoConfig {
     fn default() -> Self {
         Self {
-            input_dim: 384,   // Standard small embedding dim
-            state_dim: 16,    // Room state vector
-            param_count: 2_000_000, // 2M params — fits in ~4MB
+            input_dim: 384,                // Standard small embedding dim
+            state_dim: 16,                 // Room state vector
+            param_count: 2_000_000,        // 2M params — fits in ~4MB
             prediction_horizon_ms: 60_000, // Predict 1 minute ahead
         }
     }
@@ -663,12 +728,12 @@ impl JepaNano {
             last_prediction: None,
         }
     }
-    
+
     /// Predict the next room state from the current state
     pub fn predict(&self, current: &RoomStateVector) -> RoomStateVector {
         let dim = self.config.state_dim;
         let mut next_state = [0.0f32; 16];
-        
+
         let limit = dim.min(16);
         for (i, ns) in next_state.iter_mut().enumerate().take(limit) {
             let mut val = 0.0f32;
@@ -677,7 +742,7 @@ impl JepaNano {
             }
             *ns = val;
         }
-        
+
         RoomStateVector {
             room_id: current.room_id.clone(),
             state: next_state,
@@ -685,7 +750,7 @@ impl JepaNano {
             timestamp_ms: current.timestamp_ms + self.config.prediction_horizon_ms,
         }
     }
-    
+
     /// Update the model with an actual observation
     /// Returns the prediction error (how surprised the model was)
     pub fn update(&mut self, actual: &RoomStateVector) -> f64 {
@@ -698,12 +763,12 @@ impl JepaNano {
         } else {
             0.0
         };
-        
+
         // Update running average
         self.states_processed += 1;
         let alpha = 1.0 / self.states_processed.min(100) as f64;
         self.avg_prediction_error = self.avg_prediction_error * (1.0 - alpha) + error * alpha;
-        
+
         // Online learning: nudge weights toward the actual transition
         // (In production, this would be a proper gradient step)
         if let Some(ref predicted) = self.last_prediction {
@@ -715,20 +780,22 @@ impl JepaNano {
                 }
             }
         }
-        
+
         // Set up next prediction
         self.last_prediction = Some(self.predict(actual));
-        
+
         error
     }
-    
+
     /// Is the current prediction error anomalously high?
     /// This is the JEPA anomaly detection — when the model is surprised.
     pub fn is_surprised(&self, error: f64) -> bool {
-        if self.states_processed < 10 { return false; }
+        if self.states_processed < 10 {
+            return false;
+        }
         error > self.avg_prediction_error * 3.0 // 3σ threshold
     }
-    
+
     /// How "well-trained" is this model? (0 = newborn, 1 = fully trained)
     pub fn maturity(&self) -> f64 {
         (self.states_processed as f64 / 10000.0).min(1.0)
@@ -745,8 +812,11 @@ mod tests {
         SensorReading {
             sensor_id: sensor_id.to_string(),
             room_id: "engine-room".to_string(),
-            value, unit: "units".to_string(),
-            timestamp_ms: 1000, normal_min: min, normal_max: max,
+            value,
+            unit: "units".to_string(),
+            timestamp_ms: 1000,
+            normal_min: min,
+            normal_max: max,
         }
     }
 
@@ -792,7 +862,8 @@ mod tests {
         let rule = Rule {
             name: "high_coolant".to_string(),
             condition: RuleCondition::AboveThreshold {
-                sensor_id: "coolant".to_string(), threshold: 210.0,
+                sensor_id: "coolant".to_string(),
+                threshold: 210.0,
             },
             tile_content: "Coolant above 210F".to_string(),
         };
@@ -807,7 +878,8 @@ mod tests {
         let rule = Rule {
             name: "low_oil".to_string(),
             condition: RuleCondition::BelowThreshold {
-                sensor_id: "oil".to_string(), threshold: 35.0,
+                sensor_id: "oil".to_string(),
+                threshold: 35.0,
             },
             tile_content: "Oil below 35 PSI".to_string(),
         };
@@ -821,7 +893,8 @@ mod tests {
         let rule = Rule {
             name: "high_coolant".to_string(),
             condition: RuleCondition::AboveThreshold {
-                sensor_id: "coolant".to_string(), threshold: 210.0,
+                sensor_id: "coolant".to_string(),
+                threshold: 210.0,
             },
             tile_content: "Coolant above 210F".to_string(),
         };
@@ -834,13 +907,17 @@ mod tests {
     fn test_nano_model_normal_reading() {
         let config = ModelConfig {
             model_type: ModelType::LiquidNano350M,
-            model_path: None, endpoint: None,
-            max_tokens: 32, temperature: 0.0,
+            model_path: None,
+            endpoint: None,
+            max_tokens: 32,
+            temperature: 0.0,
             confidence_threshold: 0.7,
         };
-        let mut nano = NanoModel::new(config, 
-            "{sensor_id}={value}{unit} normal:{normal_min}-{normal_max}".to_string());
-        
+        let mut nano = NanoModel::new(
+            config,
+            "{sensor_id}={value}{unit} normal:{normal_min}-{normal_max}".to_string(),
+        );
+
         let reading = make_reading("rpm", 1450.0, 1400.0, 1500.0);
         let result = nano.infer(&reading);
         assert!(result.is_some());
@@ -852,12 +929,14 @@ mod tests {
     fn test_nano_model_boundary_reading() {
         let config = ModelConfig {
             model_type: ModelType::LiquidNano350M,
-            model_path: None, endpoint: None,
-            max_tokens: 32, temperature: 0.0,
+            model_path: None,
+            endpoint: None,
+            max_tokens: 32,
+            temperature: 0.0,
             confidence_threshold: 0.7,
         };
         let mut nano = NanoModel::new(config, "".to_string());
-        
+
         // Value near boundary (within 15% margin)
         let reading = make_reading("rpm", 1493.0, 1400.0, 1500.0);
         let result = nano.infer(&reading);
@@ -870,12 +949,14 @@ mod tests {
     fn test_nano_model_out_of_range() {
         let config = ModelConfig {
             model_type: ModelType::LiquidNano350M,
-            model_path: None, endpoint: None,
-            max_tokens: 32, temperature: 0.0,
+            model_path: None,
+            endpoint: None,
+            max_tokens: 32,
+            temperature: 0.0,
             confidence_threshold: 0.7,
         };
         let mut nano = NanoModel::new(config, "".to_string());
-        
+
         let reading = make_reading("rpm", 1650.0, 1400.0, 1500.0);
         let result = nano.infer(&reading);
         assert!(result.is_none()); // Out of range → can't handle → pass up
@@ -888,7 +969,8 @@ mod tests {
         ns.rules.push(Rule {
             name: "high_coolant".to_string(),
             condition: RuleCondition::AboveThreshold {
-                sensor_id: "coolant".to_string(), threshold: 210.0,
+                sensor_id: "coolant".to_string(),
+                threshold: 210.0,
             },
             tile_content: "Coolant above 210F!".to_string(),
         });
@@ -901,7 +983,8 @@ mod tests {
                 value: 1450.0 + (i as f64 * 0.1).sin() * 5.0, // Gentle oscillation
                 unit: "rpm".to_string(),
                 timestamp_ms: i * 1000,
-                normal_min: 1400.0, normal_max: 1500.0,
+                normal_min: 1400.0,
+                normal_max: 1500.0,
             };
             ns.process(reading.clone());
         }
@@ -915,7 +998,7 @@ mod tests {
     fn test_full_signal_chain_with_anomaly() {
         let mut ns = RoomNervousSystem::new("engine-room", "Engine Room");
         ns.deadband_filters.push(DeadbandFilter::new(10.0));
-        
+
         // Feed normal, then anomaly
         for i in 0..10 {
             let reading = SensorReading {
@@ -924,7 +1007,8 @@ mod tests {
                 value: 195.0,
                 unit: "F".to_string(),
                 timestamp_ms: i * 1000,
-                normal_min: 140.0, normal_max: 210.0,
+                normal_min: 140.0,
+                normal_max: 210.0,
             };
             ns.process(reading.clone());
         }
@@ -936,10 +1020,11 @@ mod tests {
             value: 228.0, // Way above normal max
             unit: "F".to_string(),
             timestamp_ms: 10000,
-            normal_min: 140.0, normal_max: 210.0,
+            normal_min: 140.0,
+            normal_max: 210.0,
         };
         let result = ns.process(anomaly);
-        
+
         // Should be escalated (no rules, no nano model configured)
         match result {
             SignalResolution::Escalated(tile, _) => {
@@ -1005,10 +1090,14 @@ mod tests {
     fn test_resolution_distribution() {
         let mut ns = RoomNervousSystem::new("room", "Test Room");
         ns.deadband_filters.push(DeadbandFilter::new(100.0));
-        
-        for _ in 0..8 { ns.process(make_reading("x", 50.0, 0.0, 100.0)); }
-        for _ in 0..2 { ns.process(make_reading("x", 150.0, 0.0, 100.0)); } // escalated
-        
+
+        for _ in 0..8 {
+            ns.process(make_reading("x", 50.0, 0.0, 100.0));
+        }
+        for _ in 0..2 {
+            ns.process(make_reading("x", 150.0, 0.0, 100.0));
+        } // escalated
+
         let dist = ns.resolution_distribution();
         assert!((dist.algorithmic_pct - 80.0).abs() < 1.0);
         assert!((dist.cloud_pct - 20.0).abs() < 1.0);
@@ -1041,7 +1130,9 @@ mod tests {
         state[3] = stress;
         RoomStateVector {
             room_id: room_id.to_string(),
-            state, confidence: 0.9, timestamp_ms: 1000,
+            state,
+            confidence: 0.9,
+            timestamp_ms: 1000,
         }
     }
 
@@ -1058,7 +1149,7 @@ mod tests {
         let jepa = JepaNano::new(JepaNanoConfig::default());
         let current = make_state("engine-room", 0.8, 0.1, 0.2);
         let predicted = jepa.predict(&current);
-        
+
         // Diagonal weights are 0.9, so prediction should be close to current
         assert!((predicted.state[0] - 0.8 * 0.9).abs() < 0.01);
         assert!((predicted.state[1] - 0.1 * 0.9).abs() < 0.01);
@@ -1067,13 +1158,13 @@ mod tests {
     #[test]
     fn test_jepa_learning() {
         let mut jepa = JepaNano::new(JepaNanoConfig::default());
-        
+
         // Feed stable states — model should learn the pattern
         for i in 0..50 {
             let state = make_state("room", 0.8, 0.1 + i as f32 * 0.001, 0.2);
             jepa.update(&state);
         }
-        
+
         assert!(jepa.states_processed == 50);
         assert!(jepa.avg_prediction_error < 1.0); // Should be learning
         assert!(jepa.last_prediction.is_some());
@@ -1082,18 +1173,18 @@ mod tests {
     #[test]
     fn test_jepa_anomaly_detection() {
         let mut jepa = JepaNano::new(JepaNanoConfig::default());
-        
+
         // Train on stable states
         for _ in 0..100 {
             let state = make_state("room", 0.8, 0.1, 0.2);
             jepa.update(&state);
         }
-        
+
         // Normal reading — should not be surprised
         let normal = make_state("room", 0.8, 0.1, 0.2);
         let normal_error = jepa.update(&normal);
         assert!(!jepa.is_surprised(normal_error));
-        
+
         // Anomalous reading — should be surprised
         let anomaly = make_state("room", 0.1, 0.9, 0.95);
         let anomaly_error = jepa.update(&anomaly);
@@ -1104,14 +1195,14 @@ mod tests {
     fn test_jepa_maturity() {
         let mut jepa = JepaNano::new(JepaNanoConfig::default());
         assert_eq!(jepa.maturity(), 0.0); // Newborn
-        
+
         for _ in 0..5000 {
             let state = make_state("room", 0.8, 0.1, 0.2);
             jepa.update(&state);
         }
         assert!(jepa.maturity() > 0.4);
         assert!(jepa.maturity() < 1.0);
-        
+
         for _ in 0..5000 {
             let state = make_state("room", 0.8, 0.1, 0.2);
             jepa.update(&state);
@@ -1124,7 +1215,7 @@ mod tests {
         let mut sv = make_state("room", 0.8, 0.3, 0.2);
         sv.state[2] = 0.4; // vibration
         sv.state[4] = 0.1; // drift rate
-        
+
         assert!((sv.health() - 0.8).abs() < 0.01);
         assert!((sv.thermal_trend() - 0.3).abs() < 0.01);
         assert!((sv.vibration() - 0.4).abs() < 0.01);
@@ -1146,9 +1237,9 @@ mod tests {
         // Simulate the full lifecycle: deadband → nano → cloud → JEPA
         let mut ns = RoomNervousSystem::new("engine-room", "Engine Room");
         ns.deadband_filters.push(DeadbandFilter::new(10.0));
-        
+
         let mut jepa = JepaNano::new(JepaNanoConfig::default());
-        
+
         // Phase 1: Normal operation — deadband catches most, JEPA learns the pattern
         for i in 0..200 {
             let reading = SensorReading {
@@ -1157,25 +1248,28 @@ mod tests {
                 value: 1450.0 + (i as f64 * 0.1).sin() * 5.0,
                 unit: "rpm".to_string(),
                 timestamp_ms: i * 1000,
-                normal_min: 1400.0, normal_max: 1500.0,
+                normal_min: 1400.0,
+                normal_max: 1500.0,
             };
             ns.process(reading.clone());
-            
+
             // Feed to JEPA as well
             let mut state = [0.0f32; 16];
             state[0] = 0.85; // healthy
             state[1] = (reading.value as f32 - 1450.0) / 50.0; // normalized thermal
             jepa.update(&RoomStateVector {
                 room_id: "engine-room".to_string(),
-                state, confidence: 0.9, timestamp_ms: reading.timestamp_ms,
+                state,
+                confidence: 0.9,
+                timestamp_ms: reading.timestamp_ms,
             });
         }
-        
+
         // Most resolved by deadband, JEPA has learned the pattern
         assert!(ns.autonomy_level() > 0.9);
         assert!(jepa.maturity() > 0.01);
         assert!(jepa.avg_prediction_error < 1.0);
-        
+
         // Phase 2: Anomaly — JEPA should be surprised
         let mut anomaly_state = [0.0f32; 16];
         anomaly_state[0] = 0.2; // Low health
@@ -1183,9 +1277,11 @@ mod tests {
         anomaly_state[3] = 0.9; // High stress
         let anomaly_error = jepa.update(&RoomStateVector {
             room_id: "engine-room".to_string(),
-            state: anomaly_state, confidence: 0.5, timestamp_ms: 200000,
+            state: anomaly_state,
+            confidence: 0.5,
+            timestamp_ms: 200000,
         });
-        
+
         // JEPA should be surprised by the anomaly
         assert!(jepa.is_surprised(anomaly_error));
     }

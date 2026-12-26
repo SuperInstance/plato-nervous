@@ -178,8 +178,13 @@ impl OllamaClient {
         // Try to find JSON in the response (models sometimes wrap in markdown)
         let json_str = extract_json(&text)?;
 
-        let parsed: T = serde_json::from_str(&json_str)
-            .map_err(|e| OllamaError::Parse(format!("JSON parse error: {} — raw: {}", e, &text[..text.len().min(200)])))?;
+        let parsed: T = serde_json::from_str(&json_str).map_err(|e| {
+            OllamaError::Parse(format!(
+                "JSON parse error: {} — raw: {}",
+                e,
+                &text[..text.len().min(200)]
+            ))
+        })?;
 
         Ok((parsed, latency))
     }
@@ -357,9 +362,13 @@ impl RealNanoModel {
             .map(|ex| {
                 format!(
                     "Input: {}={:.1}{} normal:{:.1}-{:.1} → {} (confidence {:.2})",
-                    ex.sensor_id, ex.value, ex.unit,
-                    ex.normal_min, ex.normal_max,
-                    ex.classification, ex.confidence,
+                    ex.sensor_id,
+                    ex.value,
+                    ex.unit,
+                    ex.normal_min,
+                    ex.normal_max,
+                    ex.classification,
+                    ex.confidence,
                 )
             })
             .collect::<Vec<_>>()
@@ -400,10 +409,8 @@ impl RealNanoModel {
         if parsed.confidence >= self.config.confidence_threshold {
             self.tiles_produced += 1;
             let alpha = 1.0 / self.tiles_produced as f64;
-            self.avg_confidence =
-                self.avg_confidence * (1.0 - alpha) + parsed.confidence * alpha;
-            self.avg_latency_ms =
-                self.avg_latency_ms * (1.0 - alpha) + latency as f64 * alpha;
+            self.avg_confidence = self.avg_confidence * (1.0 - alpha) + parsed.confidence * alpha;
+            self.avg_latency_ms = self.avg_latency_ms * (1.0 - alpha) + latency as f64 * alpha;
 
             let tile_type = match parsed.classification.to_uppercase().as_str() {
                 "ALERT" => TileType::Alert,
@@ -534,8 +541,13 @@ impl RealFleetModel {
             .map(|r| {
                 format!(
                     "[{}] {}={:.1}{} (range: {:.1}-{:.1}, room: {})",
-                    r.timestamp_ms, r.sensor_id, r.value, r.unit,
-                    r.normal_min, r.normal_max, r.room_id,
+                    r.timestamp_ms,
+                    r.sensor_id,
+                    r.value,
+                    r.unit,
+                    r.normal_min,
+                    r.normal_max,
+                    r.room_id,
                 )
             })
             .collect::<Vec<_>>()
@@ -544,10 +556,7 @@ impl RealFleetModel {
 
     /// Analyze several sensor readings from different rooms and determine
     /// if they're related. If so, returns a coordination tile.
-    pub async fn analyze(
-        &mut self,
-        readings: &[SensorReading],
-    ) -> Option<(Tile, f64)> {
+    pub async fn analyze(&mut self, readings: &[SensorReading]) -> Option<(Tile, f64)> {
         if readings.is_empty() {
             return None;
         }
@@ -596,11 +605,7 @@ impl RealFleetModel {
                 content,
                 confidence: parsed.confidence,
                 resolved_by: ResolutionLayer::FleetCoord,
-                timestamp_ms: readings
-                    .iter()
-                    .map(|r| r.timestamp_ms)
-                    .max()
-                    .unwrap_or(0),
+                timestamp_ms: readings.iter().map(|r| r.timestamp_ms).max().unwrap_or(0),
                 sensor_reading: None,
             },
             parsed.confidence,
@@ -671,7 +676,8 @@ mod tests {
 
     #[test]
     fn test_parse_direct_json() {
-        let response = r#"{"classification": "STATUS", "confidence": 0.95, "reason": "within normal range"}"#;
+        let response =
+            r#"{"classification": "STATUS", "confidence": 0.95, "reason": "within normal range"}"#;
         let parsed = parse_nano_response(response).unwrap();
         assert_eq!(parsed.classification, "STATUS");
         assert!((parsed.confidence - 0.95).abs() < 0.01);
@@ -830,7 +836,10 @@ mod tests {
 
         shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
 
-        assert!(result.is_none(), "Low confidence should return None (escalate)");
+        assert!(
+            result.is_none(),
+            "Low confidence should return None (escalate)"
+        );
         assert_eq!(model.tiles_produced, 0);
     }
 
