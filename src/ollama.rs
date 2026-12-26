@@ -182,7 +182,7 @@ impl OllamaClient {
             OllamaError::Parse(format!(
                 "JSON parse error: {} — raw: {}",
                 e,
-                &text[..text.len().min(200)]
+                text.chars().take(200).collect::<String>()
             ))
         })?;
 
@@ -291,7 +291,7 @@ Rules:
 - Extreme values (far outside range) → ALERT, low confidence (0.1-0.3) — escalate
 
 Examples:
-{sensor_id}={value}{unit} normal:{normal_min}-{normal_max}
+{examples}
 
 Respond ONLY with valid JSON:
 {"classification": "STATUS"|"ALERT", "confidence": 0.0-1.0, "reason": "short explanation"}
@@ -318,15 +318,16 @@ fn extract_json(text: &str) -> Result<String, OllamaError> {
     }
 
     // Try to find a JSON block if wrapped in markdown ```json ... ```
-    if let Some(start) = trimmed.find("{") {
-        if let Some(end) = trimmed.rfind("}") {
-            return Ok(trimmed[start..=end].to_string());
+    if let Some(start) = trimmed.find('{') {
+        let rest = &trimmed[start..];
+        if let Some(end) = rest.rfind('}') {
+            return Ok(rest[..=end].to_string());
         }
     }
 
     Err(OllamaError::Parse(format!(
         "No JSON object found in response: {}",
-        &text[..text.len().min(150)]
+        text.chars().take(150).collect::<String>()
     )))
 }
 
@@ -387,6 +388,11 @@ impl RealNanoModel {
     /// Infer from a sensor reading. Returns None if confidence is below threshold
     /// (meaning the signal should escalate to the next layer).
     pub async fn infer(&mut self, reading: &SensorReading) -> Option<(Tile, f64)> {
+        // A NaN or infinite reading is not sent to the model; it escalates.
+        if !reading.value.is_finite() {
+            return None;
+        }
+
         // Build examples for few-shot
         let examples = default_examples();
         let prompt = self.format_prompt(reading, &examples);
@@ -406,17 +412,20 @@ impl RealNanoModel {
         // Parse the JSON response
         let parsed: NanoResponse = parse_nano_response(&response).ok()?;
 
+        // Only a reading inside its range may be called STATUS. An answer the
+        // model was not asked for is not read as STATUS.
+        let tile_type = match parsed.classification.to_uppercase().as_str() {
+            "ALERT" => TileType::Alert,
+            "PREDICTION" if reading.in_normal_range() => TileType::Prediction,
+            "STATUS" if reading.in_normal_range() => TileType::Status,
+            _ => return None,
+        };
+
         if parsed.confidence >= self.config.confidence_threshold {
             self.tiles_produced += 1;
             let alpha = 1.0 / self.tiles_produced as f64;
             self.avg_confidence = self.avg_confidence * (1.0 - alpha) + parsed.confidence * alpha;
             self.avg_latency_ms = self.avg_latency_ms * (1.0 - alpha) + latency as f64 * alpha;
-
-            let tile_type = match parsed.classification.to_uppercase().as_str() {
-                "ALERT" => TileType::Alert,
-                "PREDICTION" => TileType::Prediction,
-                _ => TileType::Status,
-            };
 
             Some((
                 Tile {
@@ -448,7 +457,7 @@ struct NanoResponse {
 fn parse_nano_response(text: &str) -> Result<NanoResponse, OllamaError> {
     let json_str = extract_json(text)?;
     serde_json::from_str(&json_str)
-        .map_err(|e| OllamaError::Parse(format!("NanoResponse parse: {} — raw: {}", e, &json_str)))
+        .map_err(|e| OllamaError::Parse(format!("NanoResponse parse: {} — raw: {}", e, json_str)))
 }
 
 /// Default few-shot examples for the nano model.
@@ -954,5 +963,21 @@ mod tests {
 
         let err = OllamaError::ModelNotAvailable("foo".to_string());
         assert!(err.to_string().contains("foo"));
+    }
+}
+#[cfg(test)]
+mod odd_text_tests {
+    use super::*;
+
+    #[test]
+    fn braces_out_of_order_are_a_parse_error() {
+        assert!(extract_json("a } b {").is_err());
+        let long = "é".repeat(200);
+        assert!(extract_json(&format!("x{long}")).is_err());
+    }
+
+    #[test]
+    fn default_nano_prompt_carries_examples() {
+        assert!(DEFAULT_NANO_TEMPLATE.contains("{examples}"));
     }
 }

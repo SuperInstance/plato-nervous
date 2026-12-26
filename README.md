@@ -4,13 +4,13 @@
 
 ## What This Does
 
-plato-nervous implements PLATO's tiered intelligence pipeline. Sensor readings come in at the bottom and each layer resolves what it can, escalating only the hard problems upward. Most readings are handled by simple algorithmic filters (deadband). A few need the nano-model. Rarely, a room-specific LoRA adapter. Almost never, the cloud LLM.
+plato-nervous implements PLATO's tiered intelligence pipeline. Sensor readings come in at the bottom and each layer resolves what it can, escalating only the hard problems upward. The design has five layers. Today `RoomNervousSystem::process` runs the rules, the deadband filters and a simulated nano-model; anything else is returned as `Escalated` for you to handle. No LoRA, fleet or cloud model is called.
 
 This is the nervous system: fast local reflexes, slower centralized reasoning.
 
 ## The Key Idea
 
-Your spinal cord pulls your hand from a hot stove before your brain knows what happened. PLATO works the same way: Layer 0 (algorithmic deadband) handles 90%+ of readings in microseconds, Layer 1 (nano-model) catches anomalies in milliseconds, Layer 2 (room LoRA) handles room-specific patterns, Layer 3 (fleet coordinator) sees cross-room effects, and Layer 4 (cloud) handles genuinely novel situations.
+Your spinal cord pulls your hand from a hot stove before your brain knows what happened. PLATO works the same way: Layer 0 (rules and deadband) handles the quiet readings, Layer 1 (nano-model) catches anomalies in milliseconds, Layer 2 (room LoRA) handles room-specific patterns, Layer 3 (fleet coordinator) sees cross-room effects, and Layer 4 (cloud) handles genuinely novel situations.
 
 Each resolution produces a "tile" — a resolved observation that records what was found and who resolved it. As tiles accumulate per room, they become training data for distilling room-specific LoRA adapters.
 
@@ -37,9 +37,23 @@ let reading = SensorReading {
 };
 
 // Layer 0: Deadband filter (most readings stop here)
-let mut deadband = DeadbandFilter { deadband: 0.5, last_value: None };
-if deadband.should_pass(reading.value) {
-    // Value changed significantly — create a tile
+let mut room = RoomNervousSystem::new("kitchen", "Kitchen")
+    .with_deadband(0.5)
+    .with_rule(Rule {
+        name: "hot".into(),
+        condition: RuleCondition::AboveThreshold {
+            sensor_id: "temp-001".into(),
+            threshold: 28.0,
+        },
+        tile_content: "Kitchen is hot".into(),
+    });
+
+match room.process(reading) {
+    SignalResolution::Escalated(tile, why) => println!("{why}: {}", tile.content),
+    SignalResolution::Algorithmic(tile) | SignalResolution::NanoModel(tile, _) => {
+        println!("{:?}: {}", tile.tile_type, tile.content)
+    }
+    _ => {}
 }
 ```
 
@@ -67,12 +81,24 @@ if deadband.should_pass(reading.value) {
 
 ### DeadbandFilter
 
-```rust
-let mut filter = DeadbandFilter { deadband: 0.5, last_value: None };
-filter.should_pass(22.5); // true (first value)
-filter.should_pass(22.6); // false (within deadband)
-filter.should_pass(23.2); // true (exceeds deadband)
+`check` returns a `Status` tile for a quiet reading inside its normal range, and `None` when the reading needs a closer look.
+
+```rust,ignore
+let mut filter = DeadbandFilter::new(0.5);
+filter.check(&reading(22.5)); // Some: first value, in range
+filter.check(&reading(22.6)); // Some: quiet
+filter.check(&reading(23.2)); // None: moved more than 0.5
 ```
+
+A filter used on its own remembers one value, so use one per sensor. `RoomNervousSystem` keeps the memory per sensor for you.
+
+## Fail-safe behaviour
+
+- Rules are judged before the deadband, on every reading.
+- A NaN or infinite reading is never called normal. It raises a rule alert or escalates.
+- A rule that cannot be judged (NaN value or limit, or a rate rule with no earlier reading) escalates and says so. `Rule::evaluate` returns an `Escalation` tile in that case.
+- A rate rule (`RateOfChange`) is judged by `RoomNervousSystem::process`, using the previous reading of that sensor.
+- This crate cannot notice a sensor that stops sending. Watch for that yourself.
 
 ### Ollama Integration (`ollama` module)
 
@@ -80,7 +106,12 @@ Integration with local Ollama for nano-model and LoRA inference.
 
 ## Testing
 
-45 tests covering: sensor reading handling, deadband filtering, tile creation across all resolution layers, escalation logic, and the full signal chain pipeline.
+`cargo test`. The Ollama tests use a local mock; no real model is tested.
+
+## Version history
+
+- 0.2.0: fail-safe alarms; see CHANGELOG.md. Release date: see crates.io.
+- 0.1.0: first release.
 
 ## License
 

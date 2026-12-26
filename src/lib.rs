@@ -10,6 +10,7 @@
 pub mod ollama;
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 // ── Core Types ────────────────────────────────────────────────────────
@@ -70,6 +71,14 @@ pub struct TileExample {
     pub timestamp_ms: u64,
 }
 
+impl SensorReading {
+    /// True only for a finite value inside its normal range.
+    /// A NaN value or a NaN bound is never in range.
+    pub(crate) fn in_normal_range(&self) -> bool {
+        self.value.is_finite() && self.value >= self.normal_min && self.value <= self.normal_max
+    }
+}
+
 // ── Layer 0: Algorithmic Filters ─────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,7 +98,11 @@ impl DeadbandFilter {
     /// Returns Some(tile) if the reading is within deadband (predictable = algorithmic)
     /// Returns None if the reading drifts outside deadband (needs model)
     pub fn check(&mut self, reading: &SensorReading) -> Option<Tile> {
-        let in_range = reading.value >= reading.normal_min && reading.value <= reading.normal_max;
+        // A NaN or infinite reading is never normal and is not remembered.
+        if !reading.value.is_finite() {
+            return None;
+        }
+        let in_range = reading.in_normal_range();
 
         match self.last_value {
             Some(prev) => {
@@ -166,48 +179,73 @@ pub enum RuleCondition {
 }
 
 impl Rule {
+    /// Judge one reading on its own.
+    ///
+    /// Returns an `Alert` tile when the rule fires and `None` when it does not.
+    /// When the rule applies to this sensor but cannot be judged (NaN value or
+    /// limit, or a rate rule, which needs an earlier reading), returns an
+    /// `Escalation` tile that says so.
     pub fn evaluate(&self, reading: &SensorReading) -> Option<Tile> {
-        match &self.condition {
+        self.judge(reading, None)
+    }
+
+    fn judge(&self, reading: &SensorReading, previous: Option<(f64, u64)>) -> Option<Tile> {
+        let (sensor_id, fired) = match &self.condition {
             RuleCondition::AboveThreshold {
                 sensor_id,
                 threshold,
-            } => {
-                if reading.sensor_id == *sensor_id && reading.value > *threshold {
-                    Some(Tile {
-                        id: Uuid::new_v4(),
-                        room_id: reading.room_id.clone(),
-                        tile_type: TileType::Alert,
-                        content: self.tile_content.clone(),
-                        confidence: 1.0,
-                        resolved_by: ResolutionLayer::Algorithmic,
-                        timestamp_ms: reading.timestamp_ms,
-                        sensor_reading: Some(reading.clone()),
-                    })
-                } else {
-                    None
-                }
-            }
+            } => (
+                sensor_id,
+                (!reading.value.is_nan() && !threshold.is_nan())
+                    .then_some(reading.value > *threshold),
+            ),
             RuleCondition::BelowThreshold {
                 sensor_id,
                 threshold,
-            } => {
-                if reading.sensor_id == *sensor_id && reading.value < *threshold {
-                    Some(Tile {
-                        id: Uuid::new_v4(),
-                        room_id: reading.room_id.clone(),
-                        tile_type: TileType::Alert,
-                        content: self.tile_content.clone(),
-                        confidence: 1.0,
-                        resolved_by: ResolutionLayer::Algorithmic,
-                        timestamp_ms: reading.timestamp_ms,
-                        sensor_reading: Some(reading.clone()),
-                    })
-                } else {
-                    None
-                }
-            }
-            RuleCondition::RateOfChange { .. } => None, // Needs history tracking
+            } => (
+                sensor_id,
+                (!reading.value.is_nan() && !threshold.is_nan())
+                    .then_some(reading.value < *threshold),
+            ),
+            RuleCondition::RateOfChange {
+                sensor_id,
+                max_delta_per_sec,
+            } => (
+                sensor_id,
+                previous.and_then(|(value, at)| {
+                    let seconds = reading.timestamp_ms.checked_sub(at)? as f64 / 1000.0;
+                    let delta = (reading.value - value).abs();
+                    (seconds > 0.0 && !delta.is_nan() && !max_delta_per_sec.is_nan())
+                        .then(|| delta / seconds > *max_delta_per_sec)
+                }),
+            ),
+        };
+        if reading.sensor_id != *sensor_id {
+            return None;
         }
+        let (tile_type, content, confidence) = match fired {
+            Some(false) => return None,
+            Some(true) => (TileType::Alert, self.tile_content.clone(), 1.0),
+            None => (
+                TileType::Escalation,
+                format!("CANNOT JUDGE rule '{}' for {}", self.name, sensor_id),
+                0.0,
+            ),
+        };
+        Some(Tile {
+            id: Uuid::new_v4(),
+            room_id: reading.room_id.clone(),
+            tile_type,
+            content,
+            confidence,
+            resolved_by: if fired.is_some() {
+                ResolutionLayer::Algorithmic
+            } else {
+                ResolutionLayer::CloudEscalation
+            },
+            timestamp_ms: reading.timestamp_ms,
+            sensor_reading: Some(reading.clone()),
+        })
     }
 }
 
@@ -274,36 +312,27 @@ impl NanoModel {
             .replace("{normal_min}", &format!("{:.1}", reading.normal_min))
             .replace("{normal_max}", &format!("{:.1}", reading.normal_max));
 
+        // NaN, infinite or out of range: never call it normal, pass it up.
+        if !reading.in_normal_range() {
+            return None;
+        }
+
         // Simulation: check if value is near the boundary of normal
         let range = reading.normal_max - reading.normal_min;
         let margin = range * 0.15; // 15% margin
         let near_boundary = reading.value < reading.normal_min + margin
             || reading.value > reading.normal_max - margin;
 
-        let (tile_type, confidence, content) = if !near_boundary {
-            // Well within normal range — high confidence, no alert needed
-            (
-                TileType::Status,
-                0.95,
-                format!(
-                    "{}: {:.1}{} — within normal range",
-                    reading.sensor_id, reading.value, reading.unit
-                ),
-            )
-        } else if reading.value >= reading.normal_min && reading.value <= reading.normal_max {
-            // Near boundary but still normal — moderate confidence
-            (
-                TileType::Status,
-                0.75,
-                format!(
-                    "{}: {:.1}{} — approaching boundary of normal range",
-                    reading.sensor_id, reading.value, reading.unit
-                ),
-            )
+        let (confidence, note) = if near_boundary {
+            (0.75, "approaching boundary of normal range")
         } else {
-            // Outside normal — low confidence, should escalate
-            return None;
+            (0.95, "within normal range")
         };
+        let tile_type = TileType::Status;
+        let content = format!(
+            "{}: {:.1}{} — {}",
+            reading.sensor_id, reading.value, reading.unit, note
+        );
 
         if confidence >= self.config.confidence_threshold {
             self.tiles_produced += 1;
@@ -357,6 +386,13 @@ pub struct RoomNervousSystem {
 
     // Statistics
     pub stats: NervousSystemStats,
+
+    /// Per sensor: the value the deadband compares with.
+    #[serde(default)]
+    deadband_memory: HashMap<String, f64>,
+    /// Per sensor: the last finite value and its time, for rate rules.
+    #[serde(default)]
+    rate_memory: HashMap<String, (f64, u64)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -384,6 +420,8 @@ impl RoomNervousSystem {
             tile_buffer: Vec::new(),
             max_tile_buffer: 1000,
             stats: NervousSystemStats::default(),
+            deadband_memory: HashMap::new(),
+            rate_memory: HashMap::new(),
         }
     }
 
@@ -409,24 +447,64 @@ impl RoomNervousSystem {
     pub fn process(&mut self, reading: SensorReading) -> SignalResolution {
         self.stats.total_readings += 1;
 
-        // Layer 0: Deadband filters
-        for filter in &mut self.deadband_filters {
-            if let Some(tile) = filter.check(&reading) {
-                self.stats.resolved_algorithmic += 1;
-                self.stats.tiles_produced += 1;
-                self.record_tile(&tile, 1.0);
-                return SignalResolution::Algorithmic(tile);
+        // Layer 0: Rules come first, so no quiet zone can hide an alarm.
+        let previous = self.rate_memory.get(&reading.sensor_id).copied();
+        if reading.value.is_finite() {
+            self.rate_memory.insert(
+                reading.sensor_id.clone(),
+                (reading.value, reading.timestamp_ms),
+            );
+        }
+        let mut unjudged = None;
+        let mut alert = None;
+        for rule in &self.rules {
+            match rule.judge(&reading, previous) {
+                Some(tile) if tile.tile_type == TileType::Alert => {
+                    alert = Some(tile);
+                    break;
+                }
+                Some(tile) => {
+                    unjudged.get_or_insert(tile);
+                }
+                None => {}
             }
         }
 
-        // Layer 0: Rules
-        for rule in &self.rules {
-            if let Some(tile) = rule.evaluate(&reading) {
-                self.stats.resolved_algorithmic += 1;
-                self.stats.tiles_produced += 1;
-                self.record_tile(&tile, 1.0);
-                return SignalResolution::Algorithmic(tile);
+        // Layer 0: Deadband filters, one memory per sensor.
+        let last_value = self.deadband_memory.get(&reading.sensor_id).copied();
+        let mut quiet = None;
+        for filter in &self.deadband_filters {
+            let mut filter = DeadbandFilter {
+                deadband: filter.deadband,
+                last_value,
+            };
+            quiet = filter.check(&reading);
+            if let Some(value) = filter.last_value {
+                self.deadband_memory
+                    .insert(reading.sensor_id.clone(), value);
             }
+            if quiet.is_some() {
+                break;
+            }
+        }
+
+        if let Some(tile) = alert {
+            self.stats.resolved_algorithmic += 1;
+            self.stats.tiles_produced += 1;
+            self.record_tile(&tile, 1.0);
+            return SignalResolution::Algorithmic(tile);
+        }
+        if let Some(tile) = unjudged {
+            self.stats.escalated_cloud += 1;
+            self.record_tile(&tile, 0.0);
+            let reason = tile.content.clone();
+            return SignalResolution::Escalated(tile, reason);
+        }
+        if let Some(tile) = quiet {
+            self.stats.resolved_algorithmic += 1;
+            self.stats.tiles_produced += 1;
+            self.record_tile(&tile, 1.0);
+            return SignalResolution::Algorithmic(tile);
         }
 
         // Layer 1: Nano model
@@ -663,8 +741,9 @@ impl RoomStateVector {
     }
 
     /// Is the room in an anomalous state? (low health OR high stress)
+    /// A state with a NaN or infinite entry counts as anomalous.
     pub fn is_anomalous(&self) -> bool {
-        self.state[0] < 0.3 || self.state[3] > 0.7
+        self.state.iter().any(|v| !v.is_finite()) || self.state[0] < 0.3 || self.state[3] > 0.7
     }
 }
 
@@ -710,6 +789,9 @@ pub struct JepaNano {
     pub states_processed: u64,
     /// Last predicted state
     pub last_prediction: Option<RoomStateVector>,
+    /// The state the last prediction was made from.
+    #[serde(default)]
+    last_state: Option<[f32; 16]>,
 }
 
 impl JepaNano {
@@ -726,6 +808,7 @@ impl JepaNano {
             avg_prediction_error: 0.0,
             states_processed: 0,
             last_prediction: None,
+            last_state: None,
         }
     }
 
@@ -753,7 +836,15 @@ impl JepaNano {
 
     /// Update the model with an actual observation
     /// Returns the prediction error (how surprised the model was)
+    ///
+    /// A state with a NaN or infinite entry returns NaN and changes no weights.
     pub fn update(&mut self, actual: &RoomStateVector) -> f64 {
+        if actual.state.iter().any(|v| !v.is_finite()) {
+            self.last_prediction = None;
+            self.last_state = None;
+            return f64::NAN;
+        }
+
         let error = if let Some(ref predicted) = self.last_prediction {
             let mut total_error = 0.0f64;
             for i in 0..16 {
@@ -771,25 +862,34 @@ impl JepaNano {
 
         // Online learning: nudge weights toward the actual transition
         // (In production, this would be a proper gradient step)
-        if let Some(ref predicted) = self.last_prediction {
+        if let (Some(predicted), Some(previous)) = (&self.last_prediction, self.last_state) {
             let lr = 0.01; // Learning rate
-            for i in 0..self.config.state_dim.min(16) {
+            let dim = self.config.state_dim.min(16);
+            // Shrink the step for large inputs so the weights stay bounded.
+            let norm: f32 = previous.iter().take(dim).map(|v| v * v).sum();
+            let step = lr / norm.max(1.0);
+            for i in 0..dim {
                 let delta = actual.state[i] - predicted.state[i];
-                for j in 0..self.config.state_dim.min(16) {
-                    self.transition_weights[i][j] += lr * delta * actual.state[j];
+                for (j, &input) in previous.iter().enumerate().take(dim) {
+                    self.transition_weights[i][j] += step * delta * input;
                 }
             }
         }
 
         // Set up next prediction
         self.last_prediction = Some(self.predict(actual));
+        self.last_state = Some(actual.state);
 
         error
     }
 
     /// Is the current prediction error anomalously high?
     /// This is the JEPA anomaly detection — when the model is surprised.
+    /// A NaN or infinite error cannot be judged and counts as surprising.
     pub fn is_surprised(&self, error: f64) -> bool {
+        if !error.is_finite() {
+            return true;
+        }
         if self.states_processed < 10 {
             return false;
         }
@@ -1055,7 +1155,7 @@ mod tests {
         ns.deadband_filters.push(DeadbandFilter::new(100.0));
 
         // Not ready with few tiles
-        for i in 0..50 {
+        for _ in 0..50 {
             let reading = make_reading("temp", 20.0, 0.0, 100.0);
             ns.process(reading.clone());
         }
