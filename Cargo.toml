@@ -1,10 +1,11 @@
 [package]
 name = "plato-nervous"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Room-specific model distillation for PLATO nervous system"
-license = "Apache-2.0"
+license = "MIT"
 repository = "https://github.com/SuperInstance/plato-nervous"
+exclude = ["AGENT.md", "memory/"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
