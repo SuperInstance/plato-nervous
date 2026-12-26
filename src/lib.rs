@@ -216,7 +216,7 @@ impl Rule {
                     let seconds = reading.timestamp_ms.checked_sub(at)? as f64 / 1000.0;
                     let delta = (reading.value - value).abs();
                     (seconds > 0.0 && !delta.is_nan() && !max_delta_per_sec.is_nan())
-                        .then(|| delta / seconds > *max_delta_per_sec)
+                        .then_some(delta / seconds > *max_delta_per_sec)
                 }),
             ),
         };
