@@ -115,4 +115,4 @@ Integration with local Ollama for nano-model and LoRA inference.
 
 ## License
 
-Apache-2.0
+MIT

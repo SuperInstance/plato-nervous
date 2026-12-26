@@ -5,6 +5,7 @@
 Release date: see crates.io.
 
 ### Fixed
+- The licence is MIT everywhere.
 - The deadband filter no longer hides a reading that breaks a rule. Rules are judged first.
 - NaN and infinite readings are no longer reported as normal. A NaN normal range is not "in range".
 - Deadband memory is kept per sensor inside `RoomNervousSystem`.
